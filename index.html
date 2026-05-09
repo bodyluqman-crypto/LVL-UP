@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="FF Level Up Bot - Professional Leveling System">
+    <title>FF Level Up Bot | نظام رفع المستوى الاحترافي</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-database-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@fingerprintjs/fingerprintjs@3/dist/fp.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'], mono: ['JetBrains Mono', 'monospace'] },
+                    colors: { gaming: { dark: '#0f172a', panel: '#1e293b', accent: '#3b82f6', success: '#22c55e', danger: '#ef4444', neon: '#00f0ff' } },
+                    animation: { glow: 'glow 2s ease-in-out infinite alternate', fade: 'fadeIn 0.5s ease-out', float: 'float 3s ease-in-out infinite' },
+                    keyframes: { glow: { '0%': { textShadow: '0 0 5px #00f0ff' }, '100%': { textShadow: '0 0 20px #00f0ff' } }, fadeIn: { '0%': { opacity: '0' }, '100%': { opacity: '1' } }, float: { '0%,100%': { transform: 'translateY(0)' }, '50%': { transform: 'translateY(-10px)' } } }
+                }
+            }
+        }
+    </script>
+    
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: linear-gradient(135deg, #0f172a 0%, #0a0f1e 100%); color: #e2e8f0; font-family: 'Inter', sans-serif; min-height: 100vh; }
+        .glass { background: rgba(30, 41, 59, 0.4); backdrop-filter: blur(12px); border: 1px solid rgba(59, 130, 246, 0.2); }
+        .gradient-border { position: relative; background: linear-gradient(135deg, #1e293b, #0f172a); border-radius: 1rem; }
+        .gradient-border::before { content: ''; position: absolute; inset: -1px; background: linear-gradient(135deg, #3b82f6, #a855f7, #ec4899); border-radius: 1rem; opacity: 0; transition: opacity 0.3s ease; z-index: -1; }
+        .gradient-border:hover::before { opacity: 1; }
+        .bg-grid { background-image: radial-gradient(#3b82f6 0.5px, transparent 0.5px); background-size: 40px 40px; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #0f172a; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb { background: linear-gradient(135deg, #3b82f6, #a855f7); border-radius: 10px; }
+    </style>
+</head>
+<body>
+
+<div id="root"></div>
+
+<script>
+    // ============================================================
+    // FIREBASE CONFIG
+    // ============================================================
+    const firebaseConfig = {
+        apiKey: "AIzaSyAkBkZd56gRLePRwugO0UTiSiLZJD7CJ6w",
+        authDomain: "starsmmpanel-529dd.firebaseapp.com",
+        databaseURL: "https://starsmmpanel-529dd-default-rtdb.firebaseio.com",
+        projectId: "starsmmpanel-529dd",
+        storageBucket: "starsmmpanel-529dd.firebasestorage.app",
+        messagingSenderId: "713788727686",
+        appId: "1:713788727686:web:f2bc3522975f504b7fcc07"
+    };
+    
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    
+    // ============================================================
+    // CONSTANTS
+    // ============================================================
+    const ADMIN_USER = "staradmin";
+    const ADMIN_PASS = "Star12341234";
+    const SESSION_KEY = "ff_bot_session";
+    const BOT_UID = "4776456016";
+    const BOT_PASSWORD = "0049F2DB346A8BD61A99DD1635E0526905A3D8AD9AFE230973FC93A49E3B25D2";
+    
+    // APIs
+    const ADD_FRIEND_API = "https://danger-friend-manager.vercel.app/adding_friend";
+    const REMOVE_FRIEND_API = "https://danger-friend-manager.vercel.app/remove_friend";
+    const LEVEL_INFO_API = "https://danger-level-info.vercel.app/level";
+    const BANNER_API = "https://sagar-banner.vercel.app/profile";
+    
+    // ============================================================
+    // SECURITY
+    // ============================================================
+    let rateLimits = new Map();
+    let activeSessions = new Map();
+    let userContainers = new Map();
+    
+    function checkRateLimit(ip, action, limit = 10, windowMs = 60000) {
+        const key = `${ip}_${action}`;
+        const now = Date.now();
+        const record = rateLimits.get(key) || { count: 0, resetTime: now + windowMs };
+        if (now > record.resetTime) { record.count = 0; record.resetTime = now + windowMs; }
+        record.count++;
+        rateLimits.set(key, record);
+        return record.count <= limit;
+    }
+    
+    function generateSessionToken() { return CryptoJS.lib.WordArray.random(32).toString(); }
+    function encryptData(data, secret = "FF_SECURE_2026") { return CryptoJS.AES.encrypt(JSON.stringify(data), secret).toString(); }
+    function decryptData(cipher, secret = "FF_SECURE_2026") { try { const bytes = CryptoJS.AES.decrypt(cipher, secret); return JSON.parse(bytes.toString(CryptoJS.enc.Utf8)); } catch { return null; } }
+    async function getDeviceFingerprint() { const fp = await FingerprintJS.load(); const result = await fp.get(); return result.visitorId; }
+    
+    // ============================================================
+    // REAL BOT CLASS
+    // ============================================================
+    class RealLevelBot {
+        constructor(targetUid, userId, containerId) {
+            this.targetUid = targetUid;
+            this.userId = userId;
+            this.containerId = containerId;
+            this.status = 'stopped';
+            this.startedAt = null;
+            this.currentXp = 0;
+            this.level = 1;
+            this.nextXp = 100;
+            this.rate = 0;
+            this.interval = null;
+            this.xpHistory = [];
+            this.profileName = '';
+            this.profileAvatar = '';
+            this.profileBanner = '';
+        }
+        
+        async fetchProfile() {
+            try {
+                const url = `${BANNER_API}?uid=${this.targetUid}`;
+                const response = await axios.get(url, { timeout: 5000 });
+                if (response.data) {
+                    this.profileName = response.data.Nickname || response.data.nickname || this.targetUid;
+                    this.profileAvatar = response.data.Avatar || response.data.avatar || '';
+                    this.profileBanner = response.data.Banner || response.data.banner || '';
+                }
+            } catch (e) { console.error('Profile fetch error:', e); }
+        }
+        
+        async fetchLevelInfo() {
+            try {
+                const url = `${LEVEL_INFO_API}/${this.targetUid}`;
+                const response = await axios.get(url, { timeout: 5000 });
+                if (response.data) {
+                    this.currentXp = parseInt(response.data.current_exp || response.data.curr_exp || 0);
+                    this.level = parseInt(response.data.level || 1);
+                    this.nextXp = parseInt(response.data.exp_for_next_level || response.data.next_exp || 100);
+                }
+            } catch (e) { console.error('Level fetch error:', e); }
+        }
+        
+        async sendFriendRequest() {
+            try {
+                const url = `${ADD_FRIEND_API}?uid=${BOT_UID}&password=${BOT_PASSWORD}&friend_uid=${this.targetUid}`;
+                const response = await axios.get(url, { timeout: 10000 });
+                return { success: true, message: response.data || 'تم إرسال طلب الصداقة' };
+            } catch (error) {
+                return { success: false, message: error.message || 'فشل إرسال طلب الصداقة' };
+            }
+        }
+        
+        async removeFriend() {
+            try {
+                const url = `${REMOVE_FRIEND_API}?uid=${BOT_UID}&password=${BOT_PASSWORD}&friend_uid=${this.targetUid}`;
+                await axios.get(url, { timeout: 10000 });
+                return { success: true };
+            } catch { return { success: true }; }
+        }
+        
+        async start() {
+            if (this.status === 'running') return { success: false, message: 'البوت يعمل بالفعل' };
+            const friendResult = await this.sendFriendRequest();
+            if (!friendResult.success) return friendResult;
+            this.status = 'running';
+            this.startedAt = Date.now();
+            this.startMonitoring();
+            await this.saveToDatabase();
+            return { success: true, message: 'تم تشغيل البوت بنجاح' };
+        }
+        
+        async stop() {
+            if (this.interval) clearInterval(this.interval);
+            await this.removeFriend();
+            this.status = 'stopped';
+            await this.saveToDatabase();
+            return { success: true, message: 'تم إيقاف البوت' };
+        }
+        
+        async restart() {
+            await this.stop();
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            return await this.start();
+        }
+        
+        startMonitoring() {
+            if (this.interval) clearInterval(this.interval);
+            this.interval = setInterval(async () => {
+                if (this.status !== 'running') return;
+                await this.fetchLevelInfo();
+                const now = Date.now();
+                this.xpHistory.push({ time: now, xp: this.currentXp });
+                this.xpHistory = this.xpHistory.filter(h => now - h.time < 120000);
+                if (this.xpHistory.length >= 2) {
+                    const oldest = this.xpHistory[0];
+                    const newest = this.xpHistory[this.xpHistory.length - 1];
+                    const timeDiff = (newest.time - oldest.time) / 60000;
+                    const xpDiff = newest.xp - oldest.xp;
+                    if (timeDiff > 0 && xpDiff > 0) this.rate = Math.floor(xpDiff / timeDiff);
+                }
+                await this.saveToDatabase();
+            }, 8000);
+        }
+        
+        async saveToDatabase() {
+            const containerRef = db.ref(`containers/${this.containerId}/instances/${this.targetUid}`);
+            await containerRef.set({
+                targetUid: this.targetUid, status: this.status, currentXp: this.currentXp,
+                level: this.level, nextXp: this.nextXp, rate: this.rate, startedAt: this.startedAt,
+                profileName: this.profileName, profileAvatar: this.profileAvatar, profileBanner: this.profileBanner,
+                lastUpdate: Date.now()
+            });
+        }
+        
+        getStatus() {
+            const uptime = this.startedAt ? Math.floor((Date.now() - this.startedAt) / 1000) : 0;
+            const startXp = (this.level - 1) * 100;
+            const percent = ((this.currentXp - startXp) / 100) * 100;
+            return {
+                status: this.status, currentXp: this.currentXp, level: this.level,
+                nextXp: this.nextXp, rate: this.rate, uptime: uptime,
+                percent: Math.min(Math.max(percent, 0), 100),
+                profileName: this.profileName, profileAvatar: this.profileAvatar, profileBanner: this.profileBanner
+            };
+        }
+    }
+    
+    // ============================================================
+    // USER MANAGEMENT
+    // ============================================================
+    function sanitize(str) { return str.replace(/[.#$/[\]]/g, '_'); }
+    
+    async function createUserAccount(username, password, expiryDays = 30, maxInstances = 3) {
+        const sanitized = sanitize(username);
+        const userRef = db.ref(`users/${sanitized}`);
+        const snapshot = await userRef.get();
+        if (snapshot.exists()) throw new Error('اسم المستخدم موجود بالفعل');
+        
+        const containerId = `container_${sanitized}_${Date.now()}`;
+        const expiryDate = Date.now() + (expiryDays * 24 * 60 * 60 * 1000);
+        
+        await userRef.set({
+            username, password, role: 'user', expiryDate, maxInstances,
+            containerId, createdAt: Date.now(), instances: {}, logs: []
+        });
+        await db.ref(`containers/${containerId}`).set({ owner: sanitized, createdAt: Date.now(), instances: {} });
+        userContainers.set(sanitized, containerId);
+        return { success: true, message: 'تم إنشاء المستخدم بنجاح', containerId };
+    }
+    
+    async function loginUser(username, password, fingerprint) {
+        if (!checkRateLimit(fingerprint, 'login', 5, 60000)) throw new Error('محاولات كثيرة، حاول بعد دقيقة');
+        if (username === ADMIN_USER && password === ADMIN_PASS) {
+            const token = generateSessionToken();
+            activeSessions.set(token, { username, role: 'admin', fingerprint, expires: Date.now() + 86400000 });
+            return { success: true, user: { username, role: 'admin' }, token };
+        }
+        
+        const sanitized = sanitize(username);
+        const userRef = db.ref(`users/${sanitized}`);
+        const snapshot = await userRef.get();
+        if (!snapshot.exists()) throw new Error('المستخدم غير موجود');
+        
+        const user = snapshot.val();
+        if (user.password !== password) throw new Error('كلمة المرور غير صحيحة');
+        if (user.expiryDate < Date.now()) throw new Error('انتهت صلاحية الاشتراك');
+        
+        const token = generateSessionToken();
+        activeSessions.set(token, { username: sanitized, role: 'user', fingerprint, expires: Date.now() + 86400000, containerId: user.containerId });
+        return { success: true, user: { username, role: 'user', maxInstances: user.maxInstances, expiryDate: user.expiryDate, containerId: user.containerId }, token };
+    }
+    
+    async function getAllUsersList() {
+        const snapshot = await db.ref('users').get();
+        if (!snapshot.exists()) return [];
+        const users = snapshot.val();
+        return Object.keys(users).map(key => ({ ...users[key], id: key }));
+    }
+    
+    async function deleteUserAccount(username) {
+        const sanitized = sanitize(username);
+        const userRef = db.ref(`users/${sanitized}`);
+        const snapshot = await userRef.get();
+        if (snapshot.exists()) {
+            const user = snapshot.val();
+            if (user.containerId) await db.ref(`containers/${user.containerId}`).remove();
+        }
+        await userRef.remove();
+    }
+    
+    // ============================================================
+    // UI RENDERING
+    // ============================================================
+    let currentView = 'login';
+    let currentUser = null;
+    let currentToken = null;
+    let botInstances = new Map();
+    
+    function showToast(message, type = 'success') {
+        const toast = document.createElement('div');
+        toast.className = `fixed bottom-4 right-4 px-4 py-2 rounded-lg shadow-lg z-50 animate-fade text-white ${type === 'error' ? 'bg-red-500' : type === 'warning' ? 'bg-yellow-500' : 'bg-green-500'}`;
+        toast.innerText = message;
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), 3000);
+    }
+    
+    function renderLogin() {
+        return `
+            <div class="min-h-screen flex items-center justify-center p-4 bg-grid">
+                <div class="glass rounded-2xl p-8 w-full max-w-md animate-fade">
+                    <div class="text-center mb-8">
+                        <div class="inline-flex items-center justify-center w-20 h-20 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 mb-4 animate-float">
+                            <span class="text-3xl font-black text-white">FF</span>
+                        </div>
+                        <h1 class="text-3xl font-black text-white animate-glow">LEVEL UP BOT</h1>
+                        <p class="text-slate-400 text-sm mt-2">نظام رفع المستوى الاحترافي</p>
+                    </div>
+                    <form id="loginForm" class="space-y-5">
+                        <div><label class="block text-xs font-bold text-slate-400 mb-1">اسم المستخدم</label><input type="text" id="loginUsername" class="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-3 text-white focus:border-blue-500 outline-none transition" placeholder="أدخل اسم المستخدم"></div>
+                        <div><label class="block text-xs font-bold text-slate-400 mb-1">كلمة المرور</label><input type="password" id="loginPassword" class="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-3 text-white focus:border-blue-500 outline-none transition" placeholder="أدخل كلمة المرور"></div>
+                        <button type="submit" class="w-full bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-bold py-3 rounded-lg transition-all transform hover:scale-[1.02]">دخول</button>
+                    </form>
+                    <div class="mt-6 text-center text-slate-500 text-xs"><p>ليس لديك حساب؟ <button onclick="window.showRegister()" class="text-blue-400 hover:underline cursor-pointer">إنشاء حساب جديد</button></p></div>
+                </div>
+            </div>
+        `;
+    }
+    
+    function renderRegister() {
+        return `
+            <div class="min-h-screen flex items-center justify-center p-4 bg-grid">
+                <div class="glass rounded-2xl p-8 w-full max-w-md animate-fade">
+                    <div class="text-center mb-8"><h1 class="text-2xl font-black text-white">إنشاء حساب جديد</h1><p class="text-slate-400 text-sm mt-2">سجل الآن لتبدأ رفع المستوى</p></div>
+                    <form id="registerForm" class="space-y-4">
+                        <div><label class="block text-xs font-bold text-slate-400 mb-1">اسم المستخدم</label><input type="text" id="regUsername" class="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-3 text-white focus:border-blue-500 outline-none" placeholder="اختر اسم مستخدم"></div>
+                        <div><label class="block text-xs font-bold text-slate-400 mb-1">كلمة المرور</label><input type="password" id="regPassword" class="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-3 text-white focus:border-blue-500 outline-none" placeholder="اختر كلمة مرور قوية"></div>
+                        <div><label class="block text-xs font-bold text-slate-400 mb-1">تأكيد كلمة المرور</label><input type="password" id="regConfirmPassword" class="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-3 text-white focus:border-blue-500 outline-none" placeholder="أعد كتابة كلمة المرور"></div>
+                        <button type="submit" class="w-full bg-gradient-to-r from-green-600 to-teal-600 hover:from-green-500 hover:to-teal-500 text-white font-bold py-3 rounded-lg transition-all">تسجيل حساب</button>
+                    </form>
+                    <div class="mt-6 text-center"><button onclick="window.showLogin()" class="text-slate-400 hover:text-white text-sm">← العودة إلى تسجيل الدخول</button></div>
+                </div>
+            </div>
+        `;
+    }
+    
+    function renderAdminPanel(users) {
+        return `
+            <div class="min-h-screen p-6 bg-grid">
+                <div class="max-w-7xl mx-auto">
+                    <div class="flex justify-between items-center mb-8">
+                        <div class="flex items-center gap-3"><div class="w-12 h-12 bg-purple-600 rounded-xl flex items-center justify-center text-2xl">👑</div><div><h1 class="text-2xl font-black text-white">لوحة تحكم المشرف</h1><p class="text-slate-400 text-sm">إدارة المستخدمين والنظام</p></div></div>
+                        <button onclick="window.logout()" class="bg-red-500/20 hover:bg-red-500/30 text-red-400 px-4 py-2 rounded-lg transition">تسجيل خروج</button>
+                    </div>
+                    <div class="gradient-border p-6 mb-8">
+                        <h2 class="text-xl font-bold text-white mb-4">➕ إنشاء مستخدم جديد</h2>
+                        <form id="adminCreateUserForm" class="grid grid-cols-1 md:grid-cols-5 gap-4">
+                            <input type="text" id="newUsername" placeholder="اسم المستخدم" class="bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2 text-white">
+                            <input type="text" id="newPassword" placeholder="كلمة المرور" class="bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2 text-white">
+                            <input type="number" id="newExpiryDays" placeholder="أيام الصلاحية" value="30" class="bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2 text-white">
+                            <input type="number" id="newMaxInstances" placeholder="عدد الحاويات" value="3" class="bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2 text-white">
+                            <button type="submit" class="bg-green-600 hover:bg-green-500 text-white font-bold py-2 rounded-lg transition">إنشاء</button>
+                        </form>
+                    </div>
+                    <div class="glass rounded-xl overflow-hidden">
+                        <div class="overflow-x-auto">
+                            <table class="w-full">
+                                <thead class="bg-slate-800/50"><tr class="text-left text-xs text-slate-400"><th class="p-4">المستخدم</th><th class="p-4">الصلاحية</th><th class="p-4">الحد الأقصى</th><th class="p-4">تاريخ الإنشاء</th><th class="p-4">إجراءات</th></tr></thead>
+                                <tbody>${users.filter(u => u.role !== 'admin').map(user => `<tr class="border-t border-slate-700/50"><td class="p-4 font-bold text-white">${user.username}</td><td class="p-4">${new Date(user.expiryDate).toLocaleDateString('ar')}</td><td class="p-4">${user.maxInstances}</td><td class="p-4">${new Date(user.createdAt).toLocaleDateString('ar')}</td><td class="p-4"><button onclick="window.adminDeleteUser('${user.username}')" class="text-red-400 hover:text-red-300">حذف</button></td></tr>`).join('')}</tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+    
+    function renderUserDashboard(user) {
+        return `
+            <div class="min-h-screen p-6 bg-grid">
+                <div class="max-w-6xl mx-auto">
+                    <div class="flex justify-between items-center mb-8 flex-wrap gap-4">
+                        <div><h1 class="text-3xl font-black text-white animate-glow">FF LEVEL UP BOT</h1><p class="text-slate-400">مرحباً ${user.username}</p></div>
+                        <div class="flex gap-3"><div class="glass px-4 py-2 rounded-lg"><span class="text-slate-400 text-sm">الصلاحية:</span><span class="text-green-400 font-bold ml-2">${new Date(user.expiryDate).toLocaleDateString('ar')}</span></div><button onclick="window.logout()" class="bg-red-500/20 hover:bg-red-500/30 text-red-400 px-4 py-2 rounded-lg transition">تسجيل خروج</button></div>
+                    </div>
+                    <div class="gradient-border p-6 mb-8">
+                        <h2 class="text-xl font-bold text-white mb-4">🚀 تشغيل بوت جديد</h2>
+                        <form id="launchBotForm" class="flex gap-4 flex-wrap"><input type="number" id="targetUid" placeholder="أدخل UID المستهدف" class="flex-1 bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-3 text-white" required><button type="submit" class="bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-bold px-6 py-3 rounded-lg transition">تشغيل البوت</button></form>
+                    </div>
+                    <div id="botsContainer" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+                </div>
+            </div>
+        `;
+    }
+    
+    function renderInstanceCard(botId, botData) {
+        const percent = botData.percent || 0;
+        const uptime = botData.uptime || 0;
+        const hours = Math.floor(uptime / 3600);
+        const minutes = Math.floor((uptime % 3600) / 60);
+        return `
+            <div class="glass rounded-xl overflow-hidden border border-slate-700/50 hover:border-blue-500/50 transition-all" data-bot-id="${botId}">
+                <div class="p-4 border-b border-slate-700/50 flex justify-between items-center"><div><span class="text-xs text-slate-400">UID:</span><span class="font-mono text-sm ml-2">${botData.targetUid}</span></div><div class="flex gap-2"><button onclick="window.controlBot('${botId}', 'stop')" class="p-1.5 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30">⏹️</button><button onclick="window.controlBot('${botId}', 'restart')" class="p-1.5 rounded-lg bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30">🔄</button></div></div>
+                <div class="p-4"><div class="flex justify-between text-sm mb-2"><span>المستوى ${botData.level}</span><span>XP: ${botData.currentXp.toLocaleString()} / ${botData.nextXp.toLocaleString()}</span></div><div class="h-2 bg-slate-700 rounded-full overflow-hidden"><div class="h-full bg-gradient-to-r from-blue-500 to-purple-500 rounded-full" style="width: ${percent}%"></div></div>
+                <div class="grid grid-cols-3 gap-2 mt-4 text-center text-xs"><div class="bg-slate-900/50 p-2 rounded"><div class="text-slate-400">السرعة</div><div class="text-green-400 font-bold">${botData.rate || 0} XP/د</div></div><div class="bg-slate-900/50 p-2 rounded"><div class="text-slate-400">وقت التشغيل</div><div class="text-white font-mono">${hours}h ${minutes}m</div></div><div class="bg-slate-900/50 p-2 rounded"><div class="text-slate-400">الحالة</div><div class="${botData.status === 'running' ? 'text-green-400' : 'text-red-400'} font-bold">${botData.status === 'running' ? 'يعمل' : 'متوقف'}</div></div></div></div>
+            </div>
+        `;
+    }
+    
+    // ============================================================
+    // CONTROLLERS
+    // ============================================================
+    window.showLogin = () => { currentView = 'login'; renderApp(); };
+    window.showRegister = () => { currentView = 'register'; renderApp(); };
+    
+    window.logout = () => {
+        localStorage.removeItem(SESSION_KEY);
+        currentUser = null; currentToken = null; botInstances.clear();
+        currentView = 'login';
+        renderApp();
+    };
+    
+    window.adminDeleteUser = async (username) => {
+        if (confirm(`هل أنت متأكد من حذف المستخدم ${username}؟`)) {
+            await deleteUserAccount(username);
+            showToast('تم حذف المستخدم بنجاح');
+            await loadAdminPanel();
+        }
+    };
+    
+    window.controlBot = async (botId, action) => {
+        const bot = botInstances.get(botId);
+        if (!bot) return;
+        if (action === 'stop') await bot.stop();
+        else if (action === 'restart') await bot.restart();
+        await loadUserDashboard();
+    };
+    
+    async function loadAdminPanel() {
+        const users = await getAllUsersList();
+        document.getElementById('root').innerHTML = renderAdminPanel(users);
+        document.getElementById('adminCreateUserForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('newUsername').value;
+            const password = document.getElementById('newPassword').value;
+            const expiryDays = parseInt(document.getElementById('newExpiryDays').value);
+            const maxInstances = parseInt(document.getElementById('newMaxInstances').value);
+            try {
+                await createUserAccount(username, password, expiryDays, maxInstances);
+                showToast('تم إنشاء المستخدم بنجاح');
+                await loadAdminPanel();
+            } catch (err) { showToast(err.message, 'error'); }
+        });
+    }
+    
+    async function loadUserDashboard() {
+        const user = currentUser;
+        const containerId = user.containerId;
+        const containerRef = db.ref(`containers/${containerId}/instances`);
+        const snapshot = await containerRef.get();
+        const instances = snapshot.exists() ? snapshot.val() : {};
+        
+        for (const [uid, data] of Object.entries(instances)) {
+            if (!botInstances.has(uid) && data.status === 'running') {
+                const bot = new RealLevelBot(uid, user.username, containerId);
+                bot.currentXp = data.currentXp || 0;
+                bot.level = data.level || 1;
+                bot.status = data.status;
+                bot.startedAt = data.startedAt;
+                bot.rate = data.rate || 0;
+                if (bot.status === 'running') bot.startMonitoring();
+                botInstances.set(uid, bot);
+            }
+        }
+        
+        document.getElementById('root').innerHTML = renderUserDashboard(user);
+        const container = document.getElementById('botsContainer');
+        if (container) {
+            for (const [uid, bot] of botInstances) {
+                container.innerHTML += renderInstanceCard(uid, { ...bot.getStatus(), targetUid: uid });
+            }
+        }
+        
+        document.getElementById('launchBotForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const targetUid = document.getElementById('targetUid').value;
+            if (botInstances.has(targetUid)) { showToast('هذا المستخدم لديه بوت نشط بالفعل', 'warning'); return; }
+            const newBot = new RealLevelBot(targetUid, user.username, containerId);
+            await newBot.fetchProfile();
+            await newBot.fetchLevelInfo();
+            const result = await newBot.start();
+            if (result.success) { botInstances.set(targetUid, newBot); showToast(result.message); await loadUserDashboard(); }
+            else showToast(result.message, 'error');
+        });
+    }
+    
+    async function renderApp() {
+        if (currentView === 'login') document.getElementById('root').innerHTML = renderLogin();
+        else if (currentView === 'register') document.getElementById('root').innerHTML = renderRegister();
+        else if (currentView === 'admin') await loadAdminPanel();
+        else if (currentView === 'user') await loadUserDashboard();
+        
+        document.getElementById('loginForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('loginUsername').value;
+            const password = document.getElementById('loginPassword').value;
+            const fingerprint = await getDeviceFingerprint();
+            try {
+                const result = await loginUser(username, password, fingerprint);
+                if (result.success) {
+                    currentUser = result.user; currentToken = result.token;
+                    localStorage.setItem(SESSION_KEY, JSON.stringify({ user: currentUser, token: currentToken }));
+                    if (currentUser.role === 'admin') { currentView = 'admin'; await loadAdminPanel(); }
+                    else { currentView = 'user'; await loadUserDashboard(); }
+                }
+            } catch (err) { showToast(err.message, 'error'); }
+        });
+        
+        document.getElementById('registerForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('regUsername').value;
+            const password = document.getElementById('regPassword').value;
+            const confirm = document.getElementById('regConfirmPassword').value;
+            if (password !== confirm) { showToast('كلمة المرور غير متطابقة', 'error'); return; }
+            if (password.length < 6) { showToast('كلمة المرور يجب أن تكون 6 أحرف على الأقل', 'error'); return; }
+            try {
+                await createUserAccount(username, password, 7, 2);
+                showToast('تم إنشاء الحساب بنجاح! يمكنك تسجيل الدخول الآن');
+                currentView = 'login';
+                renderApp();
+            } catch (err) { showToast(err.message, 'error'); }
+        });
+    }
+    
+    // ============================================================
+    // START APP
+    // ============================================================
+    const savedSession = localStorage.getItem(SESSION_KEY);
+    if (savedSession) {
+        try {
+            const session = JSON.parse(savedSession);
+            if (session.user && session.token) {
+                currentUser = session.user; currentToken = session.token;
+                currentView = currentUser.role === 'admin' ? 'admin' : 'user';
+                if (currentView === 'admin') loadAdminPanel().then(() => renderApp());
+                else loadUserDashboard().then(() => renderApp());
+            } else { renderApp(); }
+        } catch { renderApp(); }
+    } else { renderApp(); }
+</script>
+
+</body>
+</html>
